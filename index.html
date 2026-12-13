@@ -36,11 +36,18 @@
   .warn { color: #8a5a00; font-size: 14px; font-weight: 700; }
   #msg { min-height: 25px; font-size: 14px; color: #a33d24; overflow-wrap: anywhere; }
   #msg.progress { color: #286180; }
+  #msg.ok { color: #14734e; font-size: 16px; font-weight: 700; }
+  .role { display: inline-block; font-size: 26px; font-weight: 800; letter-spacing: .06em; color: #fff; padding: 6px 20px; border-radius: 10px; margin: 8px 0 2px; }
+  .role.leader { background: #1769a3; }
+  .role.member { background: #b4540a; }
+  .card.leader { border-top: 6px solid #1769a3; }
+  .card.member { border-top: 6px solid #b4540a; }
 </style>
 </head>
 <body>
 <main>
   <h1>効果的振り返り研修</h1>
+  <div id="role" class="role" hidden></div>
   <p id="subtitle">録音提出フォーム</p>
   <div id="notice" class="notice">読み込み中…</div>
   <div id="formCard" class="card" hidden>
@@ -68,13 +75,14 @@
   <p class="muted" id="foot"></p>
 </main>
 <script>
-// 録音提出画面 v0.6
+// 録音提出画面 v0.7
 // 同じファイルを、GitHub Pages など GAS の外に置いても、GAS の HTML ファイル「Index」に置いても動く。
 //   GAS の外：URL の # の後ろに k=<キー>&e=<デプロイID> を付ける。# 以降は配信元のサーバーに送られない。
 //   GAS の中：URL の ?k=<キー> を読む（google.script.url）。
-var CLIENT_VERSION = 'v0.6';
+var CLIENT_VERSION = 'v0.7';
 // 同じファイルで再試行しても解決しないエラー（空・大きすぎる・形式違い・提出済みと同じ音声）
 var CHOOSE_AGAIN_CODES = ['F1', 'F2', 'F3', 'F6'];
+var STAGE_NAMES = ['① 事前の語り', '② 対話（ロールプレイ）', '③ 共同振り返り', '④ 個人振り返り（事後）'];
 var MAX_BYTES = 25 * 1024 * 1024;
 var OLD_FILE_MS = 12 * 60 * 60 * 1000;
 var REQUEST_TIMEOUT_MS = 330 * 1000;
@@ -85,7 +93,7 @@ var ENDPOINT = '';
 
 function $(id) { return document.getElementById(id); }
 var els = {
-  subtitle: $('subtitle'), notice: $('notice'), card: $('formCard'), number: $('number'), check: $('check'), info: $('info'),
+  subtitle: $('subtitle'), role: $('role'), notice: $('notice'), card: $('formCard'), number: $('number'), check: $('check'), info: $('info'),
   audio: $('audio'), fileinfo: $('fileinfo'), filewarn: $('filewarn'), send: $('send'), msg: $('msg'), foot: $('foot')
 };
 var radios = Array.prototype.slice.call(document.querySelectorAll('input[name=stage]'));
@@ -133,7 +141,7 @@ function showNotice(text) {
 
 function setMessage(text, progress) {
   els.msg.textContent = text || '';
-  els.msg.className = progress ? 'progress' : '';
+  els.msg.className = progress === 'ok' ? 'ok' : progress ? 'progress' : '';
 }
 
 function selectedIndex() { return radios.findIndex(function (r) { return r.checked; }); }
@@ -297,7 +305,8 @@ function submit() {
         applyStatus(r);
         state.success = true;
         state.requestId = '';
-        setMessage(r.notice || '', true);
+        if (r.notice) setMessage(r.notice, true);
+        else setMessage('保存しました。「' + STAGE_NAMES[i] + '」の録音を受け付けました。', 'ok');
       } else if (r && CHOOSE_AGAIN_CODES.indexOf(r.code) >= 0) {
         // ファイルの選択を外し、別のファイルを選ぶまで提出ボタンを押せないようにする
         clearFile();
@@ -360,7 +369,11 @@ function start() {
   call('hello').then(function (r) {
     if (!r || !r.ok) { showNotice((r && r.message) || '受付に接続できませんでした。（B4）'); return; }
     if (!r.accepting) { showNotice('現在、受付を停止しています。'); return; }
-    els.subtitle.textContent = r.role + '用 録音提出フォーム';
+    var isLeader = r.role === '指導者';
+    els.role.textContent = r.role + '用';
+    els.role.className = 'role ' + (isLeader ? 'leader' : 'member');
+    els.role.hidden = false;
+    els.card.className = 'card ' + (isLeader ? 'leader' : 'member');
     els.notice.hidden = true;
     els.card.hidden = false;
     els.foot.textContent = '試験版 画面 ' + CLIENT_VERSION + '／受付 ' + r.version + '：25 MiBまで。録音はスマートフォンの録音アプリで行ってください。';
