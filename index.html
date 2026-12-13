@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<base target="_top">
+<title>効果的振り返り研修｜録音提出</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #eef3f6; color: #17324a; font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 540px; margin: 0 auto; padding: 20px 16px 36px; }
+  h1 { font-size: 23px; margin: 0 0 4px; }
+  p { margin: 4px 0 14px; }
+  [hidden] { display: none !important; }
+  .card, .notice { background: #fff; border: 1px solid #d6e0e7; border-radius: 14px; padding: 20px; }
+  .notice { font-size: 17px; }
+  .heading { display: block; font-weight: 700; margin: 18px 0 6px; }
+  input[type=text] { width: 100%; padding: 12px; border: 1px solid #aebfcc; border-radius: 8px; font-size: 18px; }
+  fieldset { border: 0; padding: 0; margin: 18px 0; }
+  legend { font-weight: 700; margin-bottom: 8px; }
+  .choice { display: flex; gap: 10px; align-items: center; padding: 13px 8px; border-bottom: 1px solid #e5ebef; min-height: 50px; }
+  .choice input { width: 21px; height: 21px; flex: none; }
+  .tag { margin-left: auto; font-size: 13px; color: #5c6872; white-space: nowrap; }
+  .tag.done { color: #14734e; font-weight: 700; }
+  input[type=file] { max-width: 100%; font-size: 16px; }
+  button { width: 100%; border: 0; border-radius: 9px; padding: 14px; font-size: 18px; font-weight: 700; background: #1769a3; color: #fff; margin-top: 20px; min-height: 54px; }
+  button:disabled { background: #aab6bf; }
+  button.ok:disabled { background: #14734e; }
+  #check { width: auto; padding: 8px 14px; min-height: 42px; font-size: 15px; margin: 8px 0; background: #e0ebf3; color: #17324a; }
+  #check:disabled { opacity: .6; }
+  .muted { color: #627585; font-size: 14px; }
+  #info { font-size: 15px; color: #286180; min-height: 23px; }
+  #fileinfo { overflow-wrap: anywhere; font-size: 14px; margin-top: 6px; }
+  .warn { color: #8a5a00; font-size: 14px; font-weight: 700; }
+  #msg { min-height: 25px; font-size: 14px; color: #a33d24; overflow-wrap: anywhere; }
+  #msg.progress { color: #286180; }
+</style>
+</head>
+<body>
+<main>
+  <h1>効果的振り返り研修</h1>
+  <p id="subtitle">録音提出フォーム</p>
+  <div id="notice" class="notice">読み込み中…</div>
+  <div id="formCard" class="card" hidden>
+    <label class="heading" for="number">研修者番号</label>
+    <input id="number" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="例：001">
+    <button type="button" id="check">番号・提出状況を確認</button>
+    <div id="info" aria-live="polite"></div>
+
+    <fieldset>
+      <legend>録音の種類</legend>
+      <label class="choice"><input type="radio" name="stage" value="01_PRE">① 事前の語り<span class="tag" id="s0">—</span></label>
+      <label class="choice"><input type="radio" name="stage" value="02_DIALOGUE">② 対話（ロールプレイ）<span class="tag" id="s1">—</span></label>
+      <label class="choice"><input type="radio" name="stage" value="03_JOINT">③ 共同振り返り<span class="tag" id="s2">—</span></label>
+      <label class="choice"><input type="radio" name="stage" value="04_POST">④ 個人振り返り（事後）<span class="tag" id="s3">—</span></label>
+    </fieldset>
+
+    <label class="heading" for="audio">録音ファイル</label>
+    <input id="audio" type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg,.opus,.3gp,.caf,.flac,.webm,.mp4">
+    <div id="fileinfo" class="muted"></div>
+    <div id="filewarn" class="warn"></div>
+
+    <button type="button" id="send" disabled>提出する</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </div>
+  <p class="muted" id="foot"></p>
+</main>
+<script>
+// 録音提出画面 v0.6
+// 同じファイルを、GitHub Pages など GAS の外に置いても、GAS の HTML ファイル「Index」に置いても動く。
+//   GAS の外：URL の # の後ろに k=<キー>&e=<デプロイID> を付ける。# 以降は配信元のサーバーに送られない。
+//   GAS の中：URL の ?k=<キー> を読む（google.script.url）。
+var CLIENT_VERSION = 'v0.6';
+// 同じファイルで再試行しても解決しないエラー（空・大きすぎる・形式違い・提出済みと同じ音声）
+var CHOOSE_AGAIN_CODES = ['F1', 'F2', 'F3', 'F6'];
+var MAX_BYTES = 25 * 1024 * 1024;
+var OLD_FILE_MS = 12 * 60 * 60 * 1000;
+var REQUEST_TIMEOUT_MS = 330 * 1000;
+var STORAGE = 'ems_number';
+var IN_GAS = !!(window.google && google.script && google.script.run);
+var KEY = '';
+var ENDPOINT = '';
+
+function $(id) { return document.getElementById(id); }
+var els = {
+  subtitle: $('subtitle'), notice: $('notice'), card: $('formCard'), number: $('number'), check: $('check'), info: $('info'),
+  audio: $('audio'), fileinfo: $('fileinfo'), filewarn: $('filewarn'), send: $('send'), msg: $('msg'), foot: $('foot')
+};
+var radios = Array.prototype.slice.call(document.querySelectorAll('input[name=stage]'));
+var state = { verified: '', submitted: [false, false, false, false], checking: false, busy: false, success: false, error: false, requestId: '', seq: 0 };
+
+// ---------- 通信 ----------
+
+function call(action, data) {
+  var request = Object.assign({ action: action, key: KEY }, data || {});
+  if (IN_GAS) {
+    return new Promise(function (resolve, reject) {
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).api(request);
+    });
+  }
+  var controller = window.AbortController ? new AbortController() : null;
+  var timer = controller ? setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS) : null;
+  // credentials: 'omit' で Google のログイン情報を送らない（複数アカウントの問題を避ける）
+  return fetch(ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(request),
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'follow',
+    signal: controller ? controller.signal : undefined
+  }).then(function (res) {
+    if (!res.ok) throw new Error('http ' + res.status);
+    return res.json();
+  }).then(function (r) {
+    if (timer) clearTimeout(timer);
+    return r;
+  }, function (err) {
+    if (timer) clearTimeout(timer);
+    throw err;
+  });
+}
+
+// ---------- 表示 ----------
+
+function showNotice(text) {
+  els.notice.textContent = text;
+  els.notice.hidden = false;
+  els.card.hidden = true;
+}
+
+function setMessage(text, progress) {
+  els.msg.textContent = text || '';
+  els.msg.className = progress ? 'progress' : '';
+}
+
+function selectedIndex() { return radios.findIndex(function (r) { return r.checked; }); }
+function selectedFile() { return els.audio.files && els.audio.files.length === 1 ? els.audio.files[0] : null; }
+
+function render() {
+  var i = selectedIndex();
+  var file = selectedFile();
+  var verified = !!state.verified && state.verified === els.number.value.trim();
+  state.submitted.forEach(function (done, k) {
+    var tag = $('s' + k);
+    tag.textContent = verified ? (done ? '提出済' : '未提出') : '—';
+    tag.className = 'tag' + (verified && done ? ' done' : '');
+  });
+  var ready = verified && i >= 0 && !!file && file.size > 0 && file.size <= MAX_BYTES;
+  els.send.disabled = state.busy || state.checking || state.success || !ready;
+  els.send.className = state.success ? 'ok' : '';
+  els.send.textContent = state.busy ? '提出中…'
+    : state.success ? '✓ 提出済み'
+    : state.error ? '再試行する'
+    : (verified && i >= 0 && state.submitted[i]) ? '再提出する' : '提出する';
+  els.check.disabled = state.busy || state.checking;
+  els.number.readOnly = state.busy;
+  radios.forEach(function (r) { r.disabled = state.busy; });
+  els.audio.disabled = state.busy;
+}
+
+function applyStatus(r) {
+  state.submitted = (r.submitted || []).map(function (x) { return x === true; });
+  els.info.textContent = r.group + ' ／ 事案' + r.caseId;
+}
+
+function pad2(n) { return ('0' + n).slice(-2); }
+function formatSize(n) { return n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1024 / 1024).toFixed(1) + ' MB'; }
+function formatTime(ms) { var d = new Date(ms); return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + d.getHours() + ':' + pad2(d.getMinutes()); }
+function formatDuration(sec) { var s = Math.round(sec); return Math.floor(s / 60) + '分' + pad2(s % 60) + '秒'; }
+
+// 選んだファイルの長さ・保存日時・大きさを表示し、古いファイルには注意を出す（取り違えの予防）
+function describeFile(file, duration) {
+  els.fileinfo.textContent = '';
+  els.filewarn.textContent = '';
+  if (!file) return;
+  var parts = [];
+  if (duration) parts.push('長さ ' + formatDuration(duration));
+  if (file.lastModified) parts.push('保存 ' + formatTime(file.lastModified));
+  parts.push(formatSize(file.size));
+  els.fileinfo.textContent = file.name + '（' + parts.join('、') + '）';
+  if (file.size > MAX_BYTES) {
+    els.filewarn.textContent = '25 MiBを超えているため提出できません。';
+  } else if (file.lastModified && Date.now() - file.lastModified > OLD_FILE_MS) {
+    els.filewarn.textContent = '12時間以上前のファイルです。今回の録音か確認してください。';
+  }
+}
+
+function readDuration(file, done) {
+  try {
+    var url = URL.createObjectURL(file);
+    var media = document.createElement('audio');
+    var finish = function (sec) {
+      URL.revokeObjectURL(url);
+      if (isFinite(sec) && sec > 0) done(sec);
+    };
+    media.preload = 'metadata';
+    media.onloadedmetadata = function () { finish(media.duration); };
+    media.onerror = function () { finish(NaN); };
+    media.src = url;
+  } catch (_) {}
+}
+
+function clearFile() {
+  els.audio.value = '';
+  describeFile(null);
+  state.success = false;
+  state.error = false;
+  state.requestId = '';
+  setMessage('');
+}
+
+// ---------- 操作 ----------
+
+function lookup() {
+  var id = els.number.value.trim();
+  var seq = ++state.seq;
+  state.verified = '';
+  state.submitted = [false, false, false, false];
+  els.info.textContent = '';
+  if (!/^\d{1,6}$/.test(id)) {
+    state.checking = false;
+    if (id) els.info.textContent = '研修者番号は数字で入力してください。';
+    render();
+    return;
+  }
+  state.checking = true;
+  els.info.textContent = '確認中…';
+  render();
+  call('status', { number: id }).then(function (r) {
+    if (seq !== state.seq) return;
+    state.checking = false;
+    if (r && r.ok) {
+      state.verified = id;
+      applyStatus(r);
+      try { localStorage.setItem(STORAGE, id); } catch (_) {}
+    } else {
+      els.info.textContent = (r && r.message) || '確認できませんでした。';
+    }
+    render();
+  }, function () {
+    if (seq !== state.seq) return;
+    state.checking = false;
+    els.info.textContent = '通信できませんでした。もう一度「番号・提出状況を確認」を押してください。（B0）';
+    render();
+  });
+}
+
+function newRequestId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  var b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  var h = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+  return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+}
+
+function readAsBase64(file) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var s = String(reader.result || '');
+      var comma = s.indexOf(',');
+      if (comma < 0 || comma === s.length - 1) reject(new Error('empty')); else resolve(s.slice(comma + 1));
+    };
+    reader.onerror = function () { reject(reader.error || new Error('read')); };
+    reader.onabort = function () { reject(new Error('abort')); };
+    reader.readAsDataURL(file);
+  });
+}
+
+function submit() {
+  if (els.send.disabled) return;
+  var i = selectedIndex();
+  var file = selectedFile();
+  if (state.submitted[i] && !state.requestId &&
+      !confirm('この録音はすでに提出済みです。新しい音声を追加で提出しますか？（前の音声も保存されたまま残ります）')) return;
+  if (!state.requestId) state.requestId = newRequestId();
+  // 入力欄を無効にする前に、送る値とファイルをすべて取り出しておく
+  var payload = {
+    number: state.verified, stage: radios[i].value, requestId: state.requestId,
+    audioName: file.name, audioMime: file.type || '', audioSize: file.size
+  };
+  state.busy = true;
+  state.error = false;
+  setMessage('音声を読み込んでいます…', true);
+  render();
+
+  readAsBase64(file).then(function (encoded) {
+    payload.audioBase64 = encoded;
+    setMessage('送信しています…（数十秒かかることがあります）', true);
+    return call('submit', payload).then(function (r) {
+      state.busy = false;
+      if (r && r.ok) {
+        applyStatus(r);
+        state.success = true;
+        state.requestId = '';
+        setMessage(r.notice || '', true);
+      } else if (r && CHOOSE_AGAIN_CODES.indexOf(r.code) >= 0) {
+        // ファイルの選択を外し、別のファイルを選ぶまで提出ボタンを押せないようにする
+        clearFile();
+        setMessage(r.message);
+      } else {
+        state.error = true;
+        state.requestId = '';
+        setMessage((r && r.message) || '提出できませんでした。（B3）');
+      }
+      render();
+    }, function () {
+      // 結果が分からないので受付IDを残し、再試行しても二重に保存されないようにする
+      state.busy = false;
+      state.error = true;
+      setMessage('通信が途切れました。もう一度「再試行する」を押してください。（B2）');
+      render();
+    });
+  }, function () {
+    state.busy = false;
+    state.error = true;
+    state.requestId = '';
+    setMessage('音声ファイルを読み込めませんでした。選び直してください。（B1）');
+    render();
+  });
+}
+
+els.number.addEventListener('input', function () {
+  state.seq++;
+  state.verified = '';
+  state.checking = false;
+  state.submitted = [false, false, false, false];
+  els.info.textContent = '';
+  clearFile();
+  render();
+});
+els.number.addEventListener('change', lookup);
+els.check.addEventListener('click', lookup);
+radios.forEach(function (r) {
+  r.addEventListener('change', function () { clearFile(); render(); });
+});
+els.audio.addEventListener('change', function () {
+  var file = selectedFile();
+  state.success = false;
+  state.error = false;
+  state.requestId = '';
+  setMessage('');
+  describeFile(file);
+  if (file) readDuration(file, function (sec) { if (selectedFile() === file) describeFile(file, sec); });
+  render();
+});
+els.send.addEventListener('click', submit);
+
+// ---------- 開始 ----------
+
+function start() {
+  if (!KEY || (!IN_GAS && !ENDPOINT)) {
+    showNotice('受付用のURLが正しくありません。配布されたQRコードから開き直してください。（K0）');
+    return;
+  }
+  call('hello').then(function (r) {
+    if (!r || !r.ok) { showNotice((r && r.message) || '受付に接続できませんでした。（B4）'); return; }
+    if (!r.accepting) { showNotice('現在、受付を停止しています。'); return; }
+    els.subtitle.textContent = r.role + '用 録音提出フォーム';
+    els.notice.hidden = true;
+    els.card.hidden = false;
+    els.foot.textContent = '試験版 画面 ' + CLIENT_VERSION + '／受付 ' + r.version + '：25 MiBまで。録音はスマートフォンの録音アプリで行ってください。';
+    if (r.version !== CLIENT_VERSION) els.foot.textContent += '　※画面と受付の版が一致しません。管理者に連絡してください。';
+    try { els.number.value = localStorage.getItem(STORAGE) || ''; } catch (_) {}
+    render();
+    if (els.number.value) lookup();
+  }, function () {
+    showNotice('受付に接続できませんでした。通信状況を確認して、ページを開き直してください。（B0）');
+  });
+}
+
+function parseHash() {
+  var out = {};
+  String(location.hash || '').replace(/^#/, '').split('&').forEach(function (part) {
+    var i = part.indexOf('=');
+    if (i <= 0) return;
+    try { out[decodeURIComponent(part.slice(0, i))] = decodeURIComponent(part.slice(i + 1)); } catch (_) {}
+  });
+  return out;
+}
+
+if (IN_GAS) {
+  google.script.url.getLocation(function (loc) {
+    KEY = String((loc && loc.parameter && loc.parameter.k) || '');
+    start();
+  });
+} else {
+  var hash = parseHash();
+  KEY = hash.k || '';
+  if (/^[A-Za-z0-9_-]{20,200}$/.test(hash.e || '')) ENDPOINT = 'https://script.google.com/macros/s/' + hash.e + '/exec';
+  start();
+}
+</script>
+</body>
+</html>
